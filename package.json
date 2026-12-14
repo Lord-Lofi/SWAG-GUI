@@ -13,7 +13,7 @@
     "hash-password": "node backend/scripts/hash-password.js"
   },
   "devDependencies": {
-    "concurrently": "^10.0.7"
+    "concurrently": "^10.1.0"
   },
   "overrides": {
     "dompurify": "^3.4.17"

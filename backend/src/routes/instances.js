@@ -7,28 +7,19 @@ import * as templates from '../lib/templates.js';
 import * as features from '../lib/features.js';
 import * as status from '../lib/status.js';
 import * as history from '../lib/history.js';
+import * as instancesConfig from '../lib/instances.js';
 
 const router = Router();
 
-// Instance definitions are derived entirely from environment variables.
-// No hostnames, container names, IPs, or paths are hardcoded here.
-const instances = {
-  external: {
-    id: 'external',
-    label: 'swag-external',
-    container: process.env.SWAG_EXTERNAL_CONTAINER,
-    confsPath: process.env.SWAG_EXTERNAL_CONFS_PATH,
-  },
-  internal: {
-    id: 'internal',
-    label: 'swag-internal',
-    container: process.env.SWAG_INTERNAL_CONTAINER,
-    confsPath: process.env.SWAG_INTERNAL_CONFS_PATH,
-  },
-};
+// The SWAG instances come from environment variables (see lib/instances.js).
+// Problems with them are printed once at startup; an instance with missing
+// settings is still listed, and using it explains what to set.
+const { list: instanceList, problems: instanceProblems } = instancesConfig.fromEnv();
+for (const p of instanceProblems) console.warn(`[config] ${p}`);
+const instances = Object.fromEntries(instanceList.map((i) => [i.id, i]));
 
 function getInstance(id) {
-  const instance = instances[id];
+  const instance = Object.hasOwn(instances, id) ? instances[id] : undefined;
   if (!instance) throw Object.assign(new Error(`Unknown instance: ${id}`), { status: 404 });
   if (!instance.container || !instance.confsPath) {
     throw Object.assign(

@@ -159,6 +159,7 @@ const gui = spawn(process.execPath, [join(REPO, 'backend', 'src', 'server.js')],
   env: {
     ...process.env,
     PORT: String(GUI_PORT),
+    SWAG_INSTANCES: 'external',
     SWAG_EXTERNAL_CONTAINER: 'swag-e2e',
     SWAG_EXTERNAL_CONFS_PATH: CONFS,
     DOCKER_SOCKET_PROXY_URL: `http://127.0.0.1:${DOCKER_PORT}`,

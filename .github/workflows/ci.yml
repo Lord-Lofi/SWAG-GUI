@@ -47,7 +47,7 @@ jobs:
         run: |
           image=$(grep -oE 'lscr\.io/linuxserver/socket-proxy:[A-Za-z0-9._-]+' docker-compose.example.yml)
           docker run --rm --entrypoint /bin/sh \
-            -e SWAG_EXTERNAL_CONTAINER=swag-a -e SWAG_INTERNAL_CONTAINER=swag-b \
+            -e "SWAG_CONTAINERS=swag-a swag-b" \
             -e SOCKET_PATH=/var/run/docker.sock -e LOG_LEVEL=info \
             -v "$PWD/socket-proxy/haproxy.cfg:/templates/haproxy.cfg:ro" \
             "$image" -c 'sed -e "s/@@BIND_PROTO@@/:2375/g" -e "s/@@TIMEOUT_CLIENT@@/10m/g" -e "s/@@TIMEOUT_SERVER@@/10m/g" /templates/haproxy.cfg > /tmp/haproxy.cfg && ! grep -n "^[^#]*@@" /tmp/haproxy.cfg && haproxy -c -f /tmp/haproxy.cfg'

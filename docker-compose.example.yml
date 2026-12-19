@@ -33,11 +33,11 @@ services:
     security_opt:
       - no-new-privileges:true
     volumes:
-      # Narrow mounts: proxy-confs subdirectory only.
-      # SSL certs, DNS credentials, and other sensitive SWAG files are
-      # intentionally excluded from these mounts.
-      - /path/to/swag-external/nginx/proxy-confs:/mnt/swag-external/proxy-confs:rw
-      - /path/to/swag-internal/nginx/proxy-confs:/mnt/swag-internal/proxy-confs:rw
+      # Narrow mounts: each SWAG's proxy-confs subdirectory only (one line per
+      # SWAG instance in .env). SSL certs, DNS credentials, and other
+      # sensitive SWAG files are intentionally excluded from these mounts.
+      - /path/to/swag-external/config/nginx/proxy-confs:/mnt/swag-external/proxy-confs:rw
+      - /path/to/swag-internal/config/nginx/proxy-confs:/mnt/swag-internal/proxy-confs:rw
       # Persistent app checkout: lets the GUI restart on the last verified
       # version if GitHub is unreachable, and makes warm restarts fast.
       - swag-gui-repo:/app/repo
@@ -67,8 +67,8 @@ services:
   # Runs with SWAG Config GUI's own strict rules (socket-proxy/haproxy.cfg in
   # this repo) instead of the image's on/off switches. They allow only what
   # the GUI uses (run a command in a SWAG container, read its output, read the
-  # container's image labels), and only for the two SWAG containers named in
-  # .env. Creating, starting, stopping or deleting containers, other
+  # container's image labels), and only for the SWAG containers listed in
+  # SWAG_CONTAINERS in .env. Creating, starting, stopping or deleting containers, other
   # containers, images, volumes and privileged commands are all refused.
   # If the rules file isn't mounted, the image falls back to its own switches,
   # which are all off below, so a missing mount fails safe: everything is
@@ -82,9 +82,9 @@ services:
     container_name: swag-gui-socket-proxy
     restart: unless-stopped
     environment:
-      # The only containers SWAG Config GUI may reach (same names as in .env)
-      - SWAG_EXTERNAL_CONTAINER=${SWAG_EXTERNAL_CONTAINER:?Set SWAG_EXTERNAL_CONTAINER in .env}
-      - SWAG_INTERNAL_CONTAINER=${SWAG_INTERNAL_CONTAINER:?Set SWAG_INTERNAL_CONTAINER in .env}
+      # The only containers SWAG Config GUI may reach (space-separated, set
+      # in .env)
+      - SWAG_CONTAINERS=${SWAG_CONTAINERS:?Set SWAG_CONTAINERS in .env}
       # Only used if the rules file is missing: keep everything off
       - EVENTS=0
       - PING=0

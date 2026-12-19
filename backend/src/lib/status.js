@@ -102,10 +102,20 @@ export async function collect(run, inspect = async () => null) {
     }
   };
 
+  // SWAG installs PHP from Alpine, where the command can carry the version
+  // ("php85"); try the plain name first
+  const php = async () => {
+    for (const name of ['php', 'php85', 'php84', 'php83']) {
+      const r = await safe([name, '-v']);
+      if (r.exitCode === 0) return r;
+    }
+    return { stdout: '', stderr: '', exitCode: 127 };
+  };
+
   const [details, nginxV, phpV, nginxT, cert, renew] = await Promise.all([
     inspect().catch(() => null),
     safe(['nginx', '-v']),
-    safe(['php', '-v']),
+    php(),
     safe(['nginx', '-T']),
     safe(['cat', CERT_PATH]),
     safe(['test', '-x', RENEW_SCRIPT]),

@@ -1,0 +1,87 @@
+# -----------------------------------------------------------------------------
+# Example: two SWAG instances for SWAG Config GUI (see docs/setup-swag.md)
+#
+# SECURITY NOTICE - THIS FILE IS PUBLIC
+# Only placeholders here. Copy it next to your SWAG setup as
+# docker-compose.yml, put real values in a .env file beside it, and keep both
+# out of git. DNS API credentials never go in this file: they go in each
+# SWAG's config/dns-conf/<provider>.ini (see the guide).
+#
+#   swag-external  sites reachable from the internet (e.g. Plex). Your router
+#                  forwards port 443 to EXTERNAL_IP.
+#   swag-internal  sites for your home network only (dashboards, admin
+#                  tools, SWAG Config GUI itself). Never port-forwarded.
+#
+# Two SWAGs on one machine can't both listen on the same IP and port, so
+# each gets its own IP on this host (see "Two IPs on one host" in the guide).
+# With only one SWAG, delete the swag-internal service and its network.
+# -----------------------------------------------------------------------------
+services:
+
+  swag-external:
+    # linuxserver.io rebuilds SWAG at least weekly with nginx, PHP and certbot
+    # fixes. :latest plus "docker compose pull" picks them up; SWAG Config
+    # GUI's Status tab shows how old the running image is.
+    image: lscr.io/linuxserver/swag:latest
+    container_name: swag-external
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN            # fail2ban needs it to block abusive addresses
+    environment:
+      - PUID=${PUID:?Set PUID in .env}
+      - PGID=${PGID:?Set PGID in .env}
+      - TZ=${TZ:-Etc/UTC}
+      - URL=${DOMAIN:?Set DOMAIN in .env}
+      - VALIDATION=dns
+      - SUBDOMAINS=wildcard  # one certificate for *.yourdomain and yourdomain
+      - DNSPLUGIN=${DNSPLUGIN:?Set DNSPLUGIN in .env to cloudflare or namecheap}
+      - PROPAGATION=${PROPAGATION:-}
+      - EMAIL=${EMAIL:-}
+      # Test with STAGING=true first (no rate limits, but browsers won't trust
+      # the certificate); set it to false once the logs say "Server ready".
+      - STAGING=${STAGING:-true}
+      # Leave SWAG_AUTORELOAD unset: SWAG Config GUI runs nginx -t before
+      # every reload, and auto-reload would load changes without that check.
+    volumes:
+      - ./swag-external/config:/config
+    ports:
+      - "${EXTERNAL_IP:?Set EXTERNAL_IP in .env}:443:443"
+      # Optional: plain-HTTP port, only to redirect visitors to HTTPS. Not
+      # needed for certificates (DNS validation doesn't use it).
+      # - "${EXTERNAL_IP}:80:80"
+    networks:
+      - proxy-external
+
+  swag-internal:
+    image: lscr.io/linuxserver/swag:latest
+    container_name: swag-internal
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - PUID=${PUID:?Set PUID in .env}
+      - PGID=${PGID:?Set PGID in .env}
+      - TZ=${TZ:-Etc/UTC}
+      - URL=${DOMAIN:?Set DOMAIN in .env}
+      - VALIDATION=dns
+      - SUBDOMAINS=wildcard
+      - DNSPLUGIN=${DNSPLUGIN:?Set DNSPLUGIN in .env to cloudflare or namecheap}
+      - PROPAGATION=${PROPAGATION:-}
+      - EMAIL=${EMAIL:-}
+      - STAGING=${STAGING:-true}
+    volumes:
+      - ./swag-internal/config:/config
+    ports:
+      - "${INTERNAL_IP:?Set INTERNAL_IP in .env}:443:443"
+      - "${INTERNAL_IP}:80:80"
+    networks:
+      - proxy-internal
+
+networks:
+  # Put each app's container on the network of the SWAG that serves it, so
+  # SWAG can reach it by container name (e.g. "plex" on proxy-external).
+  # SWAG Config GUI joins proxy-internal.
+  proxy-external:
+    name: proxy-external
+  proxy-internal:
+    name: proxy-internal

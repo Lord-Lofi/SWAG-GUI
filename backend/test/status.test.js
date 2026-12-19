@@ -70,11 +70,19 @@ test('collects everything with fixed commands only', async () => {
     throw new Error('exec failed');
   };
   const s = await status.collect(run, async () => ({ Config: { Image: 'swag', Labels: { 'org.opencontainers.image.version': '5.10.0-ls501' } } }));
-  assert.deepEqual(seen.sort(), ['cat /config/keys/letsencrypt/fullchain.pem', 'nginx -T', 'nginx -v', 'php -v', 'test -x /app/le-renew.sh']);
+  assert.deepEqual(seen.sort(), ['cat /config/keys/letsencrypt/fullchain.pem', 'nginx -T', 'nginx -v', 'php -v', 'test -x /app/le-renew.sh'], 'php found under its plain name: no other names tried');
   assert.equal(s.image.version, '5.10.0-ls501');
   assert.equal(s.nginx, '1.30.6');
   assert.equal(s.php, '8.4.27');
   assert.deepEqual(s.protocols, { http2: true, http3: false });
   assert.equal(s.certificate.domains[0], 'example.test');
   assert.equal(s.canRenew, false, 'a failing exec is reported, not thrown');
+});
+
+test('finds PHP under a versioned command name', async () => {
+  const run = async (cmd) => {
+    if (cmd[0] === 'php85') return { stdout: 'PHP 8.5.12 (cli)', stderr: '', exitCode: 0 };
+    return { stdout: '', stderr: 'not found', exitCode: 127 };
+  };
+  assert.equal((await status.collect(run)).php, '8.5.12');
 });

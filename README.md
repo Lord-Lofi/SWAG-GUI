@@ -16,7 +16,7 @@ A self-updating, browser-based configuration manager for [Linuxserver.io SWAG](h
 - **Template browser** — browse Linuxserver.io's `.conf.sample` library; activating one asks for the container name, port and subdomain (filled in with the template's defaults) and shows the resulting file first
 - **Advanced: edit file** — for anything the forms don't cover, edit any config by hand in Monaco with nginx syntax highlighting. It downloads only when opened, and a failed `nginx -t` puts the file back as it was
 - **Nginx validation gate** — every change runs `nginx -t` before reload; a failing change is undone and the error is shown inline
-- **Dual-instance support** — manages `swag-external` and `swag-internal` from a single interface
+- **Several SWAG instances** — manages any number of SWAGs on the same Docker host from one interface; the usual setup is an external one (internet-facing) and an internal one (home network only)
 
 ---
 
@@ -29,13 +29,12 @@ Browser (LAN)
   → swag-gui container
       ├── Express API + React frontend
       ├── Runs as your SWAG PUID:PGID (not root), no capabilities
-      ├── Volume: /mnt/swag-external/proxy-confs  (rw)
-      ├── Volume: /mnt/swag-internal/proxy-confs  (rw)
+      ├── Volume: /mnt/swag-<id>/proxy-confs  (rw, one per SWAG instance)
       └── LinuxServer.io socket-proxy  (internal network, no internet)
-            └── Docker API (exec + inspect on the two SWAG containers only)
+            └── Docker API (exec + inspect on the listed SWAG containers only)
 ```
 
-The GUI container never holds the raw Docker socket. All Docker API access goes through [LinuxServer.io's socket-proxy](https://github.com/linuxserver/docker-socket-proxy) (from the team behind SWAG), running SWAG Config GUI's strict rules: commands and reads in the two SWAG containers only, nothing else (see [Strict socket-proxy rules](#strict-socket-proxy-rules)).
+The GUI container never holds the raw Docker socket. All Docker API access goes through [LinuxServer.io's socket-proxy](https://github.com/linuxserver/docker-socket-proxy) (from the team behind SWAG), running SWAG Config GUI's strict rules: commands and reads in the listed SWAG containers only, nothing else (see [Strict socket-proxy rules](#strict-socket-proxy-rules)).
 
 ### Updates
 
@@ -50,6 +49,10 @@ With `REPO_REF` set to a release tag, the GUI only changes version when you chan
 ---
 
 ## Setup
+
+**No SWAG yet?** Start with **[docs/setup-swag.md](docs/setup-swag.md)**: it sets up SWAG itself (one or more instances, certificates through Cloudflare or Namecheap DNS) and then this GUI.
+
+**SWAGs on the same Docker host only.** SWAG Config GUI edits each SWAG's `proxy-confs` folder through a volume mount and runs `nginx -t` through the local socket proxy, so every SWAG it manages must run on the same Docker host. For a SWAG on another machine, run a second copy of SWAG Config GUI on that machine.
 
 ### 1. Environment variables
 
@@ -67,7 +70,7 @@ Set `REPO_REF` to the release tag you want to run, for example `0.2.0`.
 cp docker-compose.example.yml docker-compose.yml
 ```
 
-Replace all placeholders in `docker-compose.yml` with your actual paths. `docker-compose.yml` is gitignored.
+Replace all placeholders in `docker-compose.yml` with your actual paths: one `proxy-confs` volume line per SWAG instance listed in `.env` (`SWAG_INSTANCES`). `docker-compose.yml` is gitignored.
 
 ### 3. Start
 
@@ -135,12 +138,12 @@ The socket proxy runs with SWAG Config GUI's own rules, `socket-proxy/haproxy.cf
 | `POST /exec/<id>/start`, `GET /exec/<id>/json` | reading that command's output and exit code |
 | `GET /containers/<swag>/json` | the SWAG image's version labels (Status tab) |
 
-…and only for the two containers named in `.env` (`SWAG_EXTERNAL_CONTAINER`, `SWAG_INTERNAL_CONTAINER`). Commands asking for extra privileges are refused. Everything else gets a 403.
+…and only for the containers listed in `SWAG_CONTAINERS` in `.env` (space-separated, compared exactly). Commands asking for extra privileges are refused. Everything else gets a 403.
 
 **Switching an existing install:** your `docker-compose.yml` is your own copy, so on the server:
 
 1. `git pull` in the compose folder (this brings `socket-proxy/haproxy.cfg`).
-2. In `docker-compose.yml`'s `socket-proxy` service: replace the `environment:` list with the one from `docker-compose.example.yml` (the two container names plus `EVENTS`/`PING`/`VERSION=0`; `CONTAINERS`, `EXEC` and `POST` are no longer used) and add the `./socket-proxy/haproxy.cfg:/templates/haproxy.cfg:ro` volume line.
+2. In `.env`, add `SWAG_CONTAINERS` (your SWAG container names, space-separated). In `docker-compose.yml`'s `socket-proxy` service: replace the `environment:` list with the one from `docker-compose.example.yml` (`SWAG_CONTAINERS` plus `EVENTS`/`PING`/`VERSION=0`; `CONTAINERS`, `EXEC` and `POST` are no longer used) and add the `./socket-proxy/haproxy.cfg:/templates/haproxy.cfg:ro` volume line.
 3. `docker compose up -d socket-proxy`, then press **Validate** and open **Status** in the GUI.
 
 **When changing the socket-proxy version:** the rules file replaces the image's template, which the image fills in at startup (`@@BIND_PROTO@@`, `@@TIMEOUT_CLIENT@@`, `@@TIMEOUT_SERVER@@`). CI checks the file loads in the pinned version; if a new version adds placeholders, compare with its `root/templates/haproxy.cfg` before upgrading.
@@ -251,7 +254,7 @@ The browser tests (`e2e/`) click through the real UI. A small harness starts the
 
 ## Security
 
-- Docker socket is proxied through LinuxServer.io's socket-proxy (pinned release, read-only container) with strict rules: only exec and inspect on the two SWAG containers, no privileged commands, no creating, starting, stopping or deleting containers; it sits on an internal network with no internet access
+- Docker socket is proxied through LinuxServer.io's socket-proxy (pinned release, read-only container) with strict rules: only exec and inspect on the listed SWAG containers, no privileged commands, no creating, starting, stopping or deleting containers; it sits on an internal network with no internet access
 - The GUI container runs as your SWAG PUID/PGID, not root, with all Linux capabilities dropped and `no-new-privileges`
 - Volume mounts are scoped to `nginx/proxy-confs/` only — certs and DNS credentials are excluded
 - All filenames are checked against an allowlist and must resolve inside the proxy-confs folder, which prevents path traversal

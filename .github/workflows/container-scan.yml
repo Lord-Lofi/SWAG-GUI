@@ -1,0 +1,44 @@
+# Builds the Docker image and scans it with Grype for known vulnerabilities
+# in the base image and installed packages, which CodeQL doesn't cover.
+# Results show in the Security tab under Code scanning ("container-image").
+# It reports without failing, so a new advisory for the base image never
+# blocks an unrelated pull request.
+name: Container scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  grype:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write # upload results to code scanning
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the image (not pushed anywhere)
+        run: docker build --pull -t scan-target:latest .
+
+      - name: Scan the image
+        id: scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: scan-target:latest
+          fail-build: false
+          output-format: sarif
+
+      - name: Upload the results to code scanning
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: container-image

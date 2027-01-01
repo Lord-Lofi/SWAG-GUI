@@ -11,6 +11,7 @@
 // exactly as linuxserver.io wrote it. Every value is checked by the same
 // strict patterns as the add-host form, so it can't add nginx directives.
 import { validateUpstream, validateSubdomain } from './proxyHost.js';
+import * as proxyProtocol from './proxyProtocol.js';
 
 // "    set $upstream_app plex;" -> prefix, key, value, suffix
 const SET_LINE = /^(\s*set\s+\$upstream_(app|port|proto)\s+)([^\s;]+)(\s*;)/gm;
@@ -76,8 +77,10 @@ export function targetName(sampleName, values = {}) {
   return sampleName.replace(/\.sample$/, '');
 }
 
-// Returns the template with the form values filled in.
-export function apply(content, info, values) {
+// Returns the template with the form values filled in. For a SWAG behind a
+// PROXY-protocol relay (options.proxyProtocolFrom), the listen lines get
+// proxy_protocol and the real-IP lines are added.
+export function apply(content, info, values, options = {}) {
   let out = content;
   if (info.upstream) {
     out = out.replace(SET_LINE, (_all, prefix, key, _old, suffix) => `${prefix}${values[KEYS[key]]}${suffix}`);
@@ -85,5 +88,6 @@ export function apply(content, info, values) {
   if (info.subdomain && values.subdomain) {
     out = out.replace(SERVER_NAME, (_all, prefix, _old, suffix) => `${prefix}${values.subdomain}${suffix}`);
   }
+  if (options.proxyProtocolFrom?.length) out = proxyProtocol.apply(out, options.proxyProtocolFrom);
   return out;
 }

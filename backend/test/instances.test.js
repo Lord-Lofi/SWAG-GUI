@@ -40,3 +40,16 @@ test('ids that would clash with object properties are just ids', () => {
   const { list } = fromEnv({ SWAG_INSTANCES: 'constructor,proto' });
   assert.deepEqual(list.map((i) => i.id), ['constructor', 'proto']);
 });
+
+test('an instance can be marked as behind a PROXY-protocol relay', () => {
+  const base = { SWAG_INSTANCES: 'edge,home', SWAG_EDGE_CONTAINER: 'swag', SWAG_EDGE_CONFS_PATH: '/p', SWAG_HOME_CONTAINER: 'swag-home', SWAG_HOME_CONFS_PATH: '/q' };
+  const { list, problems } = fromEnv({ ...base, SWAG_EDGE_PROXY_PROTOCOL_FROM: '192.0.2.0/24, 2001:db8::/32' });
+  assert.deepEqual(problems, []);
+  assert.deepEqual(list[0].proxyProtocolFrom, ['192.0.2.0/24', '2001:db8::/32']);
+  assert.equal('proxyProtocolFrom' in list[1], false, 'other instances are unchanged');
+
+  const bad = fromEnv({ ...base, SWAG_EDGE_PROXY_PROTOCOL_FROM: '192.0.2.0/24; include /x' });
+  assert.equal(bad.problems.length, 1);
+  assert.match(bad.list[0].proxyProtocolError, /SWAG_EDGE_PROXY_PROTOCOL_FROM/);
+  assert.equal(bad.list[0].proxyProtocolFrom, undefined);
+});

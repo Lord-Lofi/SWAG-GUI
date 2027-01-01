@@ -165,3 +165,22 @@ test('hosts made before the upload-size option still open in the form unchanged'
   assert.equal(parsed.maxBodySize, '0');
   assert.equal(renderHostConf(parsed, new Date('2026-11-01T00:00:00Z')), old);
 });
+
+test('a SWAG behind a PROXY-protocol relay gets the PROXY lines, and the form can still edit the file', () => {
+  const opts = { proxyProtocolFrom: ['192.0.2.0/24'] };
+  const now = new Date('2026-12-31T00:00:00Z');
+  const host = validateHost({ ...good, subdomain: 'photos' });
+  const conf = renderHostConf(host, now, opts);
+  assert.match(conf, /^    listen 443 ssl proxy_protocol;\n    listen \[::\]:443 ssl proxy_protocol;\n\n    # Behind a TCP passthrough[^\n]*\n    set_real_ip_from 192\.0\.2\.0\/24;\n    real_ip_header proxy_protocol;\n\n    server_name photos\.\*;/m);
+  assert.deepEqual(parseHostConf(conf, opts), host, 'managed: the form reads it back');
+  assert.equal(parseHostConf(conf), null, 'on an instance without the setting it is not the form\'s file');
+
+  // Made before the instance was marked as behind a relay: still editable,
+  // and saving it with the form adds the PROXY lines
+  const legacy = renderHostConf(host, now);
+  assert.deepEqual(parseHostConf(legacy, opts), host);
+  assert.doesNotMatch(legacy, /proxy_protocol/);
+
+  // Without the option, nothing changes from earlier versions
+  assert.match(legacy, /^    listen 443 ssl;\n    listen \[::\]:443 ssl;\n\n    server_name photos\.\*;/m);
+});

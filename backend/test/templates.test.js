@@ -91,3 +91,14 @@ test('only .conf.sample files are templates', () => {
   assert.equal(templates.isTemplate('plex.subdomain.conf.sample'), true);
   assert.equal(templates.isTemplate('plex.subdomain.conf'), false);
 });
+
+test('activating a template for a SWAG behind a relay adds the PROXY lines', () => {
+  const info = templates.describe(PLEX, 'plex.subdomain.conf.sample');
+  const values = templates.validate(info, { upstreamApp: '192.0.2.50', upstreamPort: '32400', upstreamProto: 'https', subdomain: 'prismo' });
+  const out = templates.apply(PLEX, info, values, { proxyProtocolFrom: ['198.51.100.0/24'] });
+  assert.match(out, /listen 443 ssl proxy_protocol;/);
+  assert.match(out, /set_real_ip_from 198\.51\.100\.0\/24;\n    real_ip_header proxy_protocol;/);
+  assert.match(out, /server_name prismo\.\*;/);
+  assert.equal((out.match(/set \$upstream_app 192\.0\.2\.50;/g) ?? []).length, 2);
+  assert.doesNotMatch(templates.apply(PLEX, info, values), /proxy_protocol/, 'a normal SWAG gets the template as before');
+});

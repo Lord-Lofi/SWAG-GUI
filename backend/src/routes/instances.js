@@ -21,6 +21,9 @@ const instances = Object.fromEntries(instanceList.map((i) => [i.id, i]));
 function getInstance(id) {
   const instance = Object.hasOwn(instances, id) ? instances[id] : undefined;
   if (!instance) throw Object.assign(new Error(`Unknown instance: ${id}`), { status: 404 });
+  if (instance.proxyProtocolError) {
+    throw Object.assign(new Error(`Instance "${id}": ${instance.proxyProtocolError}`), { status: 503 });
+  }
   if (!instance.container || !instance.confsPath) {
     throw Object.assign(
       new Error(`Instance "${id}" is not configured — check environment variables`),
@@ -29,6 +32,10 @@ function getInstance(id) {
   }
   return instance;
 }
+
+// Per-instance rendering options: the trusted ranges for a SWAG behind a
+// PROXY-protocol relay (undefined for a normal SWAG)
+const opts = (instance) => ({ proxyProtocolFrom: instance.proxyProtocolFrom });
 
 // Writes a config and keeps it only if nginx accepts it.
 //
@@ -65,7 +72,7 @@ async function saveAndReload(instance, name, content, previous, action = 'edit')
 
 // GET /api/instances
 router.get('/', (_req, res) => {
-  res.json(Object.values(instances).map(({ id, label }) => ({ id, label })));
+  res.json(Object.values(instances).map(({ id, label, proxyProtocolFrom }) => ({ id, label, behindProxy: Boolean(proxyProtocolFrom) })));
 });
 
 // GET /api/instances/:id/confs
@@ -80,7 +87,7 @@ router.get('/:id/confs', async (req, res) => {
   for (const conf of confs) {
     if (conf.isSample) continue;
     const content = await confFiles.read(instance.confsPath, conf.name);
-    conf.managed = conf.name.endsWith('.subdomain.conf') && parseHostConf(content) !== null;
+    conf.managed = conf.name.endsWith('.subdomain.conf') && parseHostConf(content, opts(instance)) !== null;
     conf.features = features.detect(content);
     // The form can write either provider's lines into its own hosts
     if (conf.managed) conf.features.authOptions = AUTH_PROVIDERS;
@@ -102,13 +109,13 @@ router.patch('/:id/confs/:name/features', async (req, res) => {
   const changes = { auth: req.body?.auth, errorPages: req.body?.errorPages };
 
   // Form-made hosts are rendered again, so the form can still edit them
-  const host = parseHostConf(previous);
+  const host = parseHostConf(previous, opts(instance));
   let content;
   if (host && fileNameFor(host.subdomain) === name) {
     for (const key of Object.keys(changes)) {
       if (changes[key] !== undefined) host[key] = changes[key];
     }
-    content = renderHostConf(validateHost(host));
+    content = renderHostConf(validateHost(host), undefined, opts(instance));
   } else {
     content = features.apply(previous, changes);
   }
@@ -207,9 +214,9 @@ router.post('/:id/history/:name/:version/restore', async (req, res) => {
 // POST /api/instances/:id/hosts/preview — shows the config a new host would
 // get, without writing anything
 router.post('/:id/hosts/preview', async (req, res) => {
-  getInstance(req.params.id);
+  const instance = getInstance(req.params.id);
   const host = validateHost(req.body);
-  res.json({ name: fileNameFor(host.subdomain), content: renderHostConf(host) });
+  res.json({ name: fileNameFor(host.subdomain), content: renderHostConf(host, undefined, opts(instance)) });
 });
 
 // POST /api/instances/:id/hosts — creates <subdomain>.subdomain.conf, then
@@ -225,14 +232,14 @@ router.post('/:id/hosts', async (req, res) => {
     await errorPages.install(instance.confsPath);
   }
 
-  const result = await saveAndReload(instance, name, renderHostConf(host));
+  const result = await saveAndReload(instance, name, renderHostConf(host, undefined, opts(instance)));
   res.status(result.status).json({ ...result.body, created: name });
 });
 
 // Reads a host made with the form, or refuses if it was changed by hand
 async function loadManagedHost(instance, name) {
   const content = await confFiles.read(instance.confsPath, name);
-  const host = parseHostConf(content);
+  const host = parseHostConf(content, opts(instance));
   if (!host || fileNameFor(host.subdomain) !== name) {
     throw Object.assign(
       new Error(`${name} was not made with the form, or was changed by hand. Edit it in the editor instead.`),
@@ -268,12 +275,12 @@ router.put('/:id/hosts/:name', async (req, res) => {
   }
 
   if (newName === oldName) {
-    const result = await saveAndReload(instance, oldName, renderHostConf(host), previous, 'form');
+    const result = await saveAndReload(instance, oldName, renderHostConf(host, undefined, opts(instance)), previous, 'form');
     return res.status(result.status).json({ ...result.body, updated: oldName });
   }
 
   // Rename: create the new file (refused if it already exists), check it
-  const created = await saveAndReload(instance, newName, renderHostConf(host));
+  const created = await saveAndReload(instance, newName, renderHostConf(host, undefined, opts(instance)));
   if (created.status !== 201) return res.status(created.status).json(created.body);
 
   await confFiles.remove(instance.confsPath, oldName);
@@ -289,6 +296,7 @@ router.get('/:id/status', async (req, res) => {
   res.json(await status.collect(
     (cmd) => docker.exec(instance.container, cmd),
     () => docker.inspect(instance.container),
+    opts(instance),
   ));
 });
 
@@ -323,9 +331,9 @@ router.get('/:id/templates/:name', async (req, res) => {
 // POST /api/instances/:id/templates/:name/preview — the file activation
 // would create, without writing anything
 router.post('/:id/templates/:name/preview', async (req, res) => {
-  const { info, content } = await loadTemplate(req);
+  const { instance, info, content } = await loadTemplate(req);
   const values = templates.validate(info, req.body);
-  res.json({ name: templates.targetName(req.params.name, values), content: renderTemplate(content, info, values, req.body) });
+  res.json({ name: templates.targetName(req.params.name, values), content: renderTemplate(content, info, values, req.body, opts(instance)) });
 });
 
 // POST /api/instances/:id/templates/:name/activate — creates the active
@@ -335,7 +343,7 @@ router.post('/:id/templates/:name/activate', async (req, res) => {
   const { instance, info, content } = await loadTemplate(req);
   const values = templates.validate(info, req.body);
   const name = templates.targetName(req.params.name, values);
-  const output = renderTemplate(content, info, values, req.body);
+  const output = renderTemplate(content, info, values, req.body, opts(instance));
   if (features.detect(output).errorPages && !(await errorPages.status(instance.confsPath)).upToDate) {
     await errorPages.install(instance.confsPath);
   }
@@ -345,8 +353,8 @@ router.post('/:id/templates/:name/activate', async (req, res) => {
 
 // The template with the form values and the sign-in / error-page settings
 // applied (settings the template has no place for are left out)
-function renderTemplate(content, info, values, body = {}) {
-  const filled = templates.apply(content, info, values);
+function renderTemplate(content, info, values, body = {}, options = {}) {
+  const filled = templates.apply(content, info, values, options);
   const available = features.detect(filled);
   const changes = {};
   for (const key of ['auth', 'errorPages']) {

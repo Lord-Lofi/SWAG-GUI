@@ -169,6 +169,7 @@ Never add the GUI to the external SWAG.
 
 ## 6. Add your sites
 
+- **SWAG behind a relay:** if the external SWAG sits behind a TCP passthrough that sends the PROXY protocol, set `SWAG_EXTERNAL_PROXY_PROTOCOL_FROM` in `.env` first (see "SWAG behind a relay" in the README), add the same lines to `site-confs/default.conf` by hand, and check the **Status** tab.
 - **Internet-facing apps** (e.g. Plex): on the **external** instance. Put the app's container on the `proxy-external` network. Use **+ Add host**, or **Templates → Activate…** for apps linuxserver.io ships a template for (Plex has one). Plex has its own login, so sign-in **None** is normal there.
 - **Everything else**: on the **internal** instance, with sign-in on.
 - **Unknown names:** see "Unknown subdomains" in the README to drop requests for names you haven't set up.

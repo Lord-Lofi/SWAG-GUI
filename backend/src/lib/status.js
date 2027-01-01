@@ -1,6 +1,8 @@
 // Health of one SWAG instance: which SWAG image it runs and how old it is,
-// the nginx and PHP versions inside it, whether HTTP/2 and HTTP/3 are on,
-// and the certificate's domains and expiry.
+// the nginx, PHP and OpenSSL versions inside it, whether HTTP/2 and HTTP/3
+// are on, the certificate's domains, expiry and key type, the TLS key
+// exchange groups, and (for a SWAG behind a PROXY-protocol relay) whether
+// every server block accepts the PROXY header.
 //
 // nginx, PHP and certbot are only updated by pulling a newer SWAG image, so
 // the image's age is the thing to watch: linuxserver.io rebuilds SWAG at
@@ -11,6 +13,7 @@
 // same access the GUI already uses for nginx -t). No value from the browser
 // ever becomes part of a command.
 import { X509Certificate } from 'node:crypto';
+import * as proxyProtocol from './proxyProtocol.js';
 
 // linuxserver.io rebuilds SWAG at least weekly. An image older than this
 // means the container hasn't been updated for a while.
@@ -68,6 +71,26 @@ export function parseProtocols(config) {
   };
 }
 
+// The certificate's key, e.g. "ECDSA P-384" or "RSA 2048". In the 30 Dec
+// 2026 joint statement (ODNI, ONCD, NSA, CISA, NIST), P-256, Ed25519 and other
+// prime-field curves below P-384 are on an accelerated phase-out: NIST
+// disallows them for new signatures after 2027. Those are flagged.
+const CURVES = { prime256v1: 'P-256', secp384r1: 'P-384', secp521r1: 'P-521' };
+export function describeKey(keyObject) {
+  const type = keyObject?.asymmetricKeyType;
+  const details = keyObject?.asymmetricKeyDetails ?? {};
+  if (type === 'ec') {
+    const curve = CURVES[details.namedCurve] ?? details.namedCurve ?? 'unknown curve';
+    return { keyType: `ECDSA ${curve}`, keyState: curve === 'P-384' || curve === 'P-521' ? 'ok' : 'phase-out' };
+  }
+  if (type === 'rsa' || type === 'rsa-pss') {
+    const bits = details.modulusLength ?? 0;
+    return { keyType: `RSA ${bits}`, keyState: bits >= 2048 ? 'ok' : 'weak' };
+  }
+  if (type === 'ed25519') return { keyType: 'Ed25519', keyState: 'phase-out' };
+  return { keyType: type ?? 'unknown', keyState: 'unknown' };
+}
+
 // Domains, issuer and expiry of the first certificate in a PEM chain
 export function parseCertificate(pem, now = new Date()) {
   const first = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/)?.[0];
@@ -84,16 +107,54 @@ export function parseCertificate(pem, now = new Date()) {
   return {
     domains,
     issuer,
+    ...describeKey(cert.publicKey),
     expires: expires.toISOString(),
     daysLeft,
     state: daysLeft < 0 ? 'expired' : daysLeft < CERT_WARN_DAYS ? 'warning' : 'ok',
   };
 }
 
+export function parseOpenSslVersion(output) {
+  const version = output.match(/OpenSSL (\d+)\.(\d+)\.(\d+)/);
+  if (!version) return null;
+  const [major, minor] = [Number(version[1]), Number(version[2])];
+  // OpenSSL 3.5 added the hybrid post-quantum key exchanges (X25519MLKEM768 …)
+  return { version: `${version[1]}.${version[2]}.${version[3]}`, hybridCapable: major > 3 || (major === 3 && minor >= 5) };
+}
+
+// The TLS key exchange groups nginx offers, from `nginx -T`:
+//   configured  false when no ssl_ecdh_curve / ssl_conf_command Groups line is
+//               active (OpenSSL's default list, which includes plain X25519
+//               and P-256 next to the hybrids)
+//   groups      the first configured list
+//   hybrid      a post-quantum hybrid (…MLKEM…) is in it
+//   fallbacks   classic groups on the accelerated phase-out that are still
+//               offered (X25519, P-256). Keep them only while old clients
+//               need them, then remove them.
+const PHASE_OUT_GROUPS = { x25519: 'X25519', prime256v1: 'P-256', secp256r1: 'P-256', 'p-256': 'P-256' };
+export function parseTlsGroups(config) {
+  const active = config.split('\n').map((line) => line.replace(/#.*$/, ''));
+  const lists = [];
+  for (const line of active) {
+    const m = line.match(/^\s*(?:ssl_ecdh_curve|ssl_conf_command\s+(?:Groups|Curves))\s+([^;]+);/);
+    if (m) lists.push(m[1].trim());
+  }
+  if (lists.length === 0) {
+    return { configured: false, groups: [], hybrid: null, fallbacks: ['X25519', 'P-256'], state: 'default' };
+  }
+  const groups = lists[0].split(':').map((g) => g.trim().replace(/^[?*]+/, '')).filter(Boolean);
+  const hybrid = groups.some((g) => /mlkem/i.test(g));
+  const fallbacks = [...new Set(groups.map((g) => PHASE_OUT_GROUPS[g.toLowerCase()]).filter(Boolean))];
+  const state = !hybrid ? 'no-hybrid' : fallbacks.length ? 'fallbacks' : 'ok';
+  return { configured: true, groups, hybrid, fallbacks, state, differing: new Set(lists).size > 1 };
+}
+
 // Collects everything with fixed commands. `run(cmd)` resolves to
 // { stdout, stderr, exitCode } (docker exec in the SWAG container);
-// `inspect()` resolves to the container's details.
-export async function collect(run, inspect = async () => null) {
+// `inspect()` resolves to the container's details. With
+// options.proxyProtocolFrom (a SWAG behind a PROXY-protocol relay), every
+// server block is checked for the PROXY lines.
+export async function collect(run, inspect = async () => null, options = {}) {
   const safe = async (cmd) => {
     try {
       return await run(cmd);
@@ -112,14 +173,25 @@ export async function collect(run, inspect = async () => null) {
     return { stdout: '', stderr: '', exitCode: 127 };
   };
 
-  const [details, nginxV, phpV, nginxT, cert, renew] = await Promise.all([
+  const [details, nginxV, phpV, nginxT, cert, renew, opensslV] = await Promise.all([
     inspect().catch(() => null),
     safe(['nginx', '-v']),
     php(),
     safe(['nginx', '-T']),
     safe(['cat', CERT_PATH]),
     safe(['test', '-x', RENEW_SCRIPT]),
+    safe(['openssl', 'version']),
   ]);
+  const config = nginxT.exitCode === 0 ? nginxT.stdout + nginxT.stderr : null;
+
+  // For a SWAG behind a relay: every server block must take the PROXY
+  // header. For any other SWAG, only say so if PROXY lines are found anyway.
+  let proxy = null;
+  if (config && options.proxyProtocolFrom?.length) {
+    proxy = { expected: true, trusted: options.proxyProtocolFrom, ...proxyProtocol.check(config) };
+  } else if (config && /^\s*listen\s[^;#]*\bproxy_protocol\b/m.test(config)) {
+    proxy = { expected: false, detected: true };
+  }
 
   let certificate = null;
   let certError = null;
@@ -137,7 +209,10 @@ export async function collect(run, inspect = async () => null) {
     image: parseImage(details),
     nginx: parseNginxVersion(nginxV.stdout + nginxV.stderr),
     php: parsePhpVersion(phpV.stdout),
-    protocols: nginxT.exitCode === 0 ? parseProtocols(nginxT.stdout + nginxT.stderr) : null,
+    openssl: parseOpenSslVersion(opensslV.stdout + opensslV.stderr),
+    protocols: config ? parseProtocols(config) : null,
+    tlsGroups: config ? parseTlsGroups(config) : null,
+    proxyProtocol: proxy,
     certificate,
     certError,
     canRenew: renew.exitCode === 0,

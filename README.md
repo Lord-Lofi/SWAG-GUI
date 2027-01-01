@@ -9,7 +9,8 @@ A self-updating, browser-based configuration manager for [Linuxserver.io SWAG](h
 - **Proxy conf manager** — list, switch and delete active `.conf` files per instance; everyday changes go through forms, not file editing
 - **Add and edit proxy hosts** — a form for `<name>.subdomain.conf` files (upstream, port, sign-in with Authelia or Authentik, allow list, upload size limit) with a live preview. **Duplicate** starts a new host with the same settings; changing the subdomain while editing renames the host. Hosts made with the form open in the form again for changes, as long as nobody edited the file by hand. A failed `nginx -t` undoes the change
 - **Settings per config** — choose the sign-in (Authelia, Authentik or none) and switch the friendly error pages on or off for any active config, including ones activated from templates; only those include lines change
-- **Status panel** — per instance: the SWAG image's version and age (with the nginx and PHP versions inside it), whether HTTP/2 and HTTP/3 are on, and the certificate's domains and expiry, with a button to run SWAG's renewal check
+- **Status panel** — per instance: the SWAG image's version and age (with the nginx, PHP and OpenSSL versions inside it), whether HTTP/2 and HTTP/3 are on, the certificate's domains, expiry and key type, and the TLS key exchange groups (post-quantum hybrids, and classic fallbacks still offered), with a button to run SWAG's renewal check
+- **SWAGs behind a relay (PROXY protocol)** — mark an instance that sits behind a TCP passthrough (for example nginx stream on a cloud server); every host and template it writes for that instance then accepts the PROXY header and logs the visitor's real address, and the status panel checks every server block, `site-confs/default.conf` included
 - **File history and undo** — every change made through the GUI keeps the previous version (20 per file, deleted files included); compare any version with the current file side by side and restore it, with the same `nginx -t` safety as any change
 - **Allow lists** — limit a host to your local network or to a list of IP addresses and ranges; everyone else gets a 403 (with the friendly page if error pages are on)
 - **Friendly error pages** — matching 403 / 404 / service-down pages (no scripts, no outside requests); one click installs them, and new hosts include them by default
@@ -201,7 +202,32 @@ The **Status** tab reads each instance's health by running fixed commands inside
 
 - **SWAG image** shows the image version and when it was built. nginx, PHP and certbot inside SWAG are only updated by pulling a newer image, and linuxserver.io rebuilds SWAG at least weekly, so an image over 30 days old turns amber. To update: `docker compose pull swag && docker compose up -d swag`.
 - **Protocols** shows whether HTTP/2 or HTTP/3 is switched on anywhere, which matters when an nginx flaw only affects one of them.
-- **Certificate** shows the domains, issuer and expiry. Certbot renews with 30 days left, so under 21 days it turns amber: renewal is probably failing. **Run renewal check** runs SWAG's own `/app/le-renew.sh`; it only renews when due, so it's safe to press any time.
+- **Certificate** shows the domains, issuer, key type and expiry. Certbot renews with 30 days left, so under 21 days it turns amber: renewal is probably failing. **Run renewal check** runs SWAG's own `/app/le-renew.sh`; it only renews when due, so it's safe to press any time. An ECDSA P-256 (or Ed25519) key is flagged: those are on the accelerated phase-out in the US agencies' joint statement of 30 December 2026 (NIST disallows new P-256 signatures after 2027). To get P-384, add `key-type = ecdsa` and `elliptic-curve = secp384r1` to `/config/etc/letsencrypt/cli.ini` and renew.
+- **TLS key exchange** shows the `ssl_ecdh_curve` list (or that OpenSSL's default is used) and the OpenSSL version (`openssl version`). It flags a list without a post-quantum hybrid (`X25519MLKEM768`, `SecP384r1MLKEM1024`, which need OpenSSL 3.5+), and classic fallbacks that are still offered (X25519, P-256): keep those only while clients that can't do better need them.
+- **PROXY protocol** (only for an instance marked as behind a relay, see below, or where PROXY lines are found anyway) lists every server block that lacks `proxy_protocol` on its 443 listen lines, lacks `real_ip_header proxy_protocol`, or has HTTP/3 switched on, which can't work through a TCP passthrough.
+
+## SWAG behind a relay (PROXY protocol)
+
+Some setups put a TCP passthrough in front of SWAG: a small cloud server (nginx `stream`, HAProxy) forwards the still-encrypted connection to SWAG over a VPN and adds a PROXY header with the visitor's real address. Such a SWAG needs, in every server block on port 443:
+
+```nginx
+listen 443 ssl proxy_protocol;
+listen [::]:443 ssl proxy_protocol;
+set_real_ip_from <the relay's address or range>;
+real_ip_header proxy_protocol;
+```
+
+Without `proxy_protocol`, connections through the relay fail. Without the real-IP lines, every visitor looks like the relay to logs, allow lists, fail2ban and CrowdSec.
+
+Mark the instance in `.env` with the relay's address or range (comma-separated, IPv4 or IPv6):
+
+```bash
+SWAG_EXTERNAL_PROXY_PROTOCOL_FROM=192.0.2.1
+```
+
+Then **+ Add host** and **Templates → Activate…** write those lines for that instance, and hosts made with the form stay editable with the form. A host the form made before you set this still opens in the form; saving it adds the lines. Files the GUI doesn't manage (`site-confs/default.conf`, or configs changed by hand) need the lines added by hand; the **Status** tab lists any server block that's missing them. An invalid value blocks changes to that instance until it's fixed, so the GUI never writes plain configs for a SWAG that needs the PROXY lines.
+
+The address is your network's, so it belongs only in `.env`, never in this repository.
 
 ## File history
 

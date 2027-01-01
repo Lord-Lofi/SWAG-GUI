@@ -6,6 +6,7 @@
 // nginx directives (configuration injection).
 
 import { isIP } from 'node:net';
+import { realIpLines } from './proxyProtocol.js';
 
 // One DNS label: lowercase letters, digits and hyphens, no leading or
 // trailing hyphen, at most 63 characters (e.g. "plex", "home-assistant").
@@ -131,7 +132,11 @@ export function fileNameFor(subdomain) {
 
 // Renders the config in the same layout as linuxserver.io's own
 // *.subdomain.conf.sample files.
-export function renderHostConf(host, now = new Date()) {
+//
+// options.proxyProtocolFrom: for a SWAG behind a PROXY-protocol relay (see
+// proxyProtocol.js), the trusted ranges; the listen lines then accept the
+// PROXY header and the real-IP lines follow them.
+export function renderHostConf(host, now = new Date(), options = {}) {
   const { subdomain, upstreamApp, upstreamPort, upstreamProto, auth: signIn, errorPages, allowList = [], maxBodySize = '0' } = host;
   // With no sign-in, the Authelia lines are written commented out, as before
   const provider = signIn === 'authentik' ? 'authentik' : 'authelia';
@@ -139,15 +144,18 @@ export function renderHostConf(host, now = new Date()) {
   const date = now.toISOString().slice(0, 10).replace(/-/g, '/');
   // Disabled lines keep their indentation, like SWAG's samples: "    #include ..."
   const toggle = (line) => (signIn !== 'none' ? line : line.replace(/^(\s*)/, '$1#'));
+  const trusted = options.proxyProtocolFrom?.length ? options.proxyProtocolFrom : null;
+  const listen = trusted ? 'ssl proxy_protocol' : 'ssl';
+  const realIp = trusted ? `\n${realIpLines(trusted).join('\n')}\n` : '';
 
   return `## Version ${date}
 # Created by SWAG Config GUI
 # ${subdomain}.* -> ${upstreamProto}://${upstreamApp}:${upstreamPort}
 
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-
+    listen 443 ${listen};
+    listen [::]:443 ${listen};
+${realIp}
     server_name ${subdomain}.*;
 
     include /config/nginx/ssl.conf;
@@ -177,7 +185,11 @@ ${toggle(`        include /config/nginx/${provider}-location.conf;`)}
 // the values are read out, the file is rendered again from them, and the
 // two must match exactly. Returns null otherwise, so a form save can never
 // throw away hand-made changes; those files are edited in the editor.
-export function parseHostConf(content) {
+//
+// With options.proxyProtocolFrom, a file the form made before the instance
+// was marked as behind a relay still counts: saving it with the form adds
+// the PROXY lines.
+export function parseHostConf(content, options = {}) {
   if (typeof content !== 'string' || !content.includes('\n# Created by SWAG Config GUI\n')) return null;
 
   const pick = (re) => content.match(re)?.[1];
@@ -201,5 +213,7 @@ export function parseHostConf(content) {
     return null;
   }
   const now = new Date(`${date.replace(/\//g, '-')}T00:00:00Z`);
-  return renderHostConf(host, now) === content ? host : null;
+  if (renderHostConf(host, now, options) === content) return host;
+  if (options.proxyProtocolFrom && renderHostConf(host, now) === content) return host;
+  return null;
 }
